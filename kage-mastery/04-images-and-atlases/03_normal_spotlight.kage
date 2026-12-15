@@ -1,0 +1,46 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+
+	// 1. Sample base color from Image 0 and surface normal from Image 1
+	albedo := imageSrc0At(srcPos)
+	normalSample := imageSrc1At(srcPos).rgb
+
+	// 2. Unpack normal map from [0.0, 1.0] RGB colors into [-1.0, 1.0] 3D XYZ vectors
+	normal := normalize(normalSample*2.0 - 1.0)
+
+	// 3. Position a 3D point light at the Mouse cursor hovering 140 pixels above the surface
+	lightPos := vec3(Mouse.x, Mouse.y, 140.0)
+	fragPos := vec3(dstPos.xy, 0.0)
+
+	lightVec := lightPos - fragPos
+	dist := length(lightVec)
+	lightDir := normalize(lightVec)
+
+	// 4. Lambertian diffuse lighting + Blinn-Phong specular highlight
+	diff := max(dot(normal, lightDir), 0.0)
+
+	viewDir := vec3(0.0, 0.0, 1.0)
+	halfDir := normalize(lightDir + viewDir)
+	spec := pow(max(dot(normal, halfDir), 0.0), 32.0)
+
+	// Distance falloff so the flashlight illuminates a warm pool
+	attenuation := 1.0 / (1.0 + 0.000012*dist*dist)
+
+	ambient := albedo.rgb * 0.18
+	diffuseLight := albedo.rgb * vec3(1.0, 0.92, 0.80) * diff * attenuation * 1.4
+	specularLight := vec3(1.0, 0.95, 0.85) * spec * attenuation * 0.6
+
+	finalRGB := ambient + diffuseLight + specularLight
+
+	// TODO 1: Add a second orbiting colored light (e.g., cool cyan `vec3(0.2, 0.7, 1.0)`) moving with `cos(Time)` and `sin(Time)`.
+	// TODO 2: Test with real sprite + normal map PNGs (like Ebitengine's Gopher + Gopher Normal from Kageland!).
+	// TODO 3: Invert `normal.y = -normal.y` if a normal map exported from DirectX/Photoshop looks lit from the wrong vertical angle.
+
+	return vec4(finalRGB, albedo.a)
+}

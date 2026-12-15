@@ -1,0 +1,185 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(a float) mat2 {
+	c, s := cos(a), sin(a)
+	return mat2(c, -s, s, c)
+}
+
+func hash31(p vec3) float {
+	p = fract(p * vec3(443.897, 441.423, 437.195))
+	p += dot(p, p.yzx+19.19)
+	return fract((p.x + p.y) * p.z)
+}
+
+func noise3D(p vec3) float {
+	i := floor(p)
+	f := fract(p)
+	u := f * f * (3.0 - 2.0*f)
+
+	n000 := hash31(i + vec3(0.0, 0.0, 0.0))
+	n100 := hash31(i + vec3(1.0, 0.0, 0.0))
+	n010 := hash31(i + vec3(0.0, 1.0, 0.0))
+	n110 := hash31(i + vec3(1.0, 1.0, 0.0))
+	n001 := hash31(i + vec3(0.0, 0.0, 1.0))
+	n101 := hash31(i + vec3(1.0, 0.0, 1.0))
+	n011 := hash31(i + vec3(0.0, 1.0, 1.0))
+	n111 := hash31(i + vec3(1.0, 1.0, 1.0))
+
+	nx00 := mix(n000, n100, u.x)
+	nx10 := mix(n010, n110, u.x)
+	nx01 := mix(n001, n101, u.x)
+	nx11 := mix(n011, n111, u.x)
+
+	return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z)
+}
+
+func fbm3D(p vec3) float {
+	val := 0.0
+	amp := 0.5
+	for i := 0; i < 4; i++ {
+		val += amp * noise3D(p)
+		p = p*2.03 + vec3(1.3, -1.9, 2.7)
+		amp *= 0.5
+	}
+	return val
+}
+
+// Physical Thin-Film Interference: computes RGB reflectance for film thickness (in nm) and viewing angle
+func thinFilmReflectance(cosTheta float, thicknessNm float) vec3 {
+	const nFilm = 1.33 // Soap water Index of Refraction
+	// Snell's law inside the thin film
+	sinTheta2 := (1.0 - cosTheta*cosTheta) / (nFilm * nFilm)
+	cosThetaT := sqrt(max(0.0, 1.0-sinTheta2))
+
+	// Optical Path Difference in nanometers
+	opd := 2.0 * nFilm * thicknessNm * cosThetaT
+
+	// Visible wavelengths for Red (650nm), Green (530nm), Blue (460nm)
+	wavelengths := vec3(650.0, 530.0, 460.0)
+	// Phase difference including pi phase shift at air->soap boundary
+	phase := 6.2831853*(opd/wavelengths) + 3.14159265
+
+	// Interference intensity in [0.0, 1.0] per RGB channel
+	return 0.5 + 0.5*cos(phase)
+}
+
+// Soft wobbling soap bubble SDF
+func mapBubble(p vec3) float {
+	// Gentle harmonic surface tension wobble
+	wobble := sin(p.x*3.5+Time*2.4)*cos(p.y*3.2-Time*1.9)*sin(p.z*3.4+Time*2.1)*0.035
+	return length(p) - (1.15 + wobble)
+}
+
+func calcNormal(p vec3) vec3 {
+	e := 0.001
+	return normalize(vec3(
+		mapBubble(p+vec3(e, 0.0, 0.0))-mapBubble(p-vec3(e, 0.0, 0.0)),
+		mapBubble(p+vec3(0.0, e, 0.0))-mapBubble(p-vec3(0.0, e, 0.0)),
+		mapBubble(p+vec3(0.0, 0.0, e))-mapBubble(p-vec3(0.0, 0.0, e)),
+	))
+}
+
+// Studio environment map behind and reflected in the bubble
+func getEnv(rd vec3) vec3 {
+	// Soft studio gradient backdrop
+	bg := mix(vec3(0.04, 0.05, 0.09), vec3(0.14, 0.18, 0.28), clamp(rd.y*0.6+0.5, 0.0, 1.0))
+
+	// Two softbox studio lights create crisp white reflections on the bubble
+	light1 := normalize(vec3(0.65, 0.75, -0.45))
+	light2 := normalize(vec3(-0.75, -0.35, -0.55))
+
+	box1 := smoothstep(0.92, 0.985, dot(rd, light1)) * vec3(1.6, 1.55, 1.45)
+	box2 := smoothstep(0.90, 0.98, dot(rd, light2)) * vec3(0.65, 0.85, 1.25)
+
+	return bg + box1 + box2
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (vec2(dstPos.x, res.y-dstPos.y)*2.0 - res) / res.y
+
+	// Orbit camera around the floating bubble with Mouse
+	yaw := (Mouse.x/res.x - 0.5) * 6.28318
+	pitch := clamp((Mouse.y/res.y-0.5)*2.0, -1.1, 1.1)
+
+	camDist := 3.1
+	ro := vec3(
+		sin(yaw)*cos(pitch)*camDist,
+		sin(pitch)*camDist,
+		cos(yaw)*cos(pitch)*camDist,
+	)
+
+	ww := normalize(-ro)
+	uu := normalize(cross(ww, vec3(0.0, 1.0, 0.0)))
+	vv := cross(uu, ww)
+	rd := normalize(uv.x*uu + uv.y*vv + 1.65*ww)
+
+	// March ray to the outer soap bubble surface
+	t := 0.0
+	hit := false
+	for i := 0; i < 64; i++ {
+		p := ro + rd*t
+		d := mapBubble(p)
+		if d < 0.001 {
+			hit = true
+			break
+		}
+		t += d
+		if t > 8.0 {
+			break
+		}
+	}
+
+	col := getEnv(rd)
+
+	if hit {
+		p := ro + rd*t
+		n := calcNormal(p)
+		cosTheta := max(dot(n, -rd), 0.0)
+
+		// Swirling Marangoni fluid currents on the bubble surface
+		swirlP := p * 1.4
+		swirlP.xy = rot2D(Time*0.15) * swirlP.xy
+		warp := vec3(
+			fbm3D(swirlP+vec3(0.0, Time*0.18, 0.0)),
+			fbm3D(swirlP+vec3(3.1, -Time*0.14, 1.7)),
+			fbm3D(swirlP+vec3(-2.4, 2.2, Time*0.16)),
+		)
+		filmNoise := fbm3D(swirlP*1.8 + warp*1.8)
+
+		// Gravity drains soap downward, making the bottom thicker (~850nm) than the top (~220nm)
+		gravityGradient := (1.0 - (p.y*0.5 + 0.5)) * 260.0
+		thicknessNm := 200.0 + filmNoise*520.0 + gravityGradient
+
+		// Calculate physical rainbow interference colors for this thickness & viewing angle
+		iridescence := thinFilmReflectance(cosTheta, thicknessNm)
+
+		// Soap film Fresnel: crystal-clear in the middle, strongly reflective at grazing edges
+		fresnel := 0.03 + 0.97*pow(1.0-cosTheta, 3.6)
+
+		// Background seen straight through the ultra-thin soap membrane (minimal refraction)
+		transmitted := getEnv(rd + n*0.03)
+
+		// Reflected environment tinted by thin-film rainbow interference
+		reflDir := reflect(rd, n)
+		reflected := getEnv(reflDir) * mix(vec3(1.0), iridescence*1.55, 0.85)
+
+		// Combine transmitted background + iridescent surface reflection
+		col = mix(transmitted, reflected, fresnel)
+		// Add subtle secondary rainbow shimmer across the face of the bubble
+		col += iridescence * 0.16 * (1.0 - fresnel)
+	}
+
+	// Gamma correction
+	col = pow(clamp(col, vec3(0.0), vec3(1.0)), vec3(0.4545))
+
+	// TODO 1: Increase `thicknessNm` range (e.g., `400.0 + filmNoise*1200.0`) for tighter, psychedelic multi-order rainbow bands!
+	// TODO 2: Reduce `thicknessNm` below `120.0` at the very top of the bubble to simulate the "Newton black film" stage right before a bubble pops!
+	// TODO 3: Add a second smaller orbiting bubble with `smin` so two soap bubbles merge with a shared iridescent film wall.
+
+	return vec4(col, 1.0)
+}

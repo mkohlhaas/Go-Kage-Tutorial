@@ -1,0 +1,108 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+const (
+	Radius = 6 // Brush stroke size in pixels (try 4 to 9)
+	N      = float((Radius + 1) * (Radius + 1))
+)
+
+// Helper to clamp texture coordinates safely inside the source image bounds
+func sampleClamped(pos, minBounds, maxBounds vec2) vec3 {
+	clamped := clamp(pos, minBounds, maxBounds)
+	return imageSrc0At(clamped).rgb
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	origin := imageSrc0Origin()
+	size := imageSrc0Size()
+	minB := origin
+	maxB := origin + size - vec2(1.0)
+
+	// Interactive split-screen wipe controlled by Mouse.x so you can compare Original vs. Painted!
+	res := imageDstSize()
+	if dstPos.x < Mouse.x-1.5 {
+		return imageSrc0At(srcPos)
+	}
+	if abs(dstPos.x-Mouse.x) <= 1.5 {
+		return vec4(1.0, 0.95, 0.85, 1.0) // Crisp divider line
+	}
+
+	// Accumulators for mean (m0..m3) and squared mean (s0..s3) across the 4 quadrants
+	m0, m1, m2, m3 := vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0)
+	s0, s1, s2, s3 := vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0)
+
+	// Single-pass loop computing all 4 overlapping quadrants simultaneously
+	for j := 0; j <= Radius; j++ {
+		for i := 0; i <= Radius; i++ {
+			off := vec2(float(i), float(j))
+
+			// Q0: Top-Left (-x, -y)
+			c0 := sampleClamped(srcPos+vec2(-off.x, -off.y), minB, maxB)
+			m0 += c0
+			s0 += c0 * c0
+
+			// Q1: Top-Right (+x, -y)
+			c1 := sampleClamped(srcPos+vec2(off.x, -off.y), minB, maxB)
+			m1 += c1
+			s1 += c1 * c1
+
+			// Q2: Bottom-Left (-x, +y)
+			c2 := sampleClamped(srcPos+vec2(-off.x, off.y), minB, maxB)
+			m2 += c2
+			s2 += c2 * c2
+
+			// Q3: Bottom-Right (+x, +y)
+			c3 := sampleClamped(srcPos+vec2(off.x, off.y), minB, maxB)
+			m3 += c3
+			s3 += c3 * c3
+		}
+	}
+
+	// Normalize means and compute RGB variance for each quadrant
+	m0 /= N
+	s0 = abs(s0/N - m0*m0)
+	v0 := s0.r + s0.g + s0.b
+
+	m1 /= N
+	s1 = abs(s1/N - m1*m1)
+	v1 := s1.r + s1.g + s1.b
+
+	m2 /= N
+	s2 = abs(s2/N - m2*m2)
+	v2 := s2.r + s2.g + s2.b
+
+	m3 /= N
+	s3 = abs(s3/N - m3*m3)
+	v3 := s3.r + s3.g + s3.b
+
+	// Pick the average color of whichever quadrant has the lowest variance
+	bestColor := m0
+	minVar := v0
+
+	if v1 < minVar {
+		minVar = v1
+		bestColor = m1
+	}
+	if v2 < minVar {
+		minVar = v2
+		bestColor = m2
+	}
+	if v3 < minVar {
+		minVar = v3
+		bestColor = m3
+	}
+
+	// Subtle canvas linen weave texture + warm oil-paint saturation boost
+	canvasGrain := (sin(dstPos.x*1.8)*sin(dstPos.y*1.8))*0.035 + 1.0
+	luma := dot(bestColor, vec3(0.299, 0.587, 0.114))
+	painted := mix(vec3(luma), bestColor, 1.18) * canvasGrain
+
+	// TODO 1: Move your mouse left and right to wipe between the raw photo and the oil-painted output!
+	// TODO 2: Change `const Radius = 6` to `9` or `12` for bold, chunky impressionist palette-knife strokes.
+	// TODO 3: Chain this as Pass 2 after `06-capstone-project/raymarch_3d.kage` to turn your 3D raymarcher into a live oil painting!
+
+	return vec4(clamp(painted, vec3(0.0), vec3(1.0)), 1.0)
+}

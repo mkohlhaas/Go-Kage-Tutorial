@@ -1,0 +1,55 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(angle float) mat2 {
+	c, s := cos(angle), sin(angle)
+	return mat2(c, -s, s, c)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	p := (dstPos.xy*2.0 - res) / res.y
+
+	// Slowly rotate the entire kaleidoscope
+	p = rot2D(Time*0.2) * p
+
+	// 1. Convert Cartesian (x, y) into Polar coordinates (radius, angle)
+	r := length(p)
+	a := atan2(p.y, p.x)
+
+	// 2. Fold angular space into N symmetrical slices (try changing 8.0 to 6.0 or 12.0!)
+	slices := 8.0
+	sector := 6.2831853 / slices // 2*PI / slices
+
+	// Wrap angle into a single slice and mirror across its center line
+	a = mod(a, sector) - sector*0.5
+	a = abs(a)
+
+	// 3. Reconstruct folded Cartesian coordinates from (r, folded_a)
+	foldedP := vec2(cos(a), sin(a)) * r
+
+	// 4. Now draw simple shapes in `foldedP`—they automatically mirror across all slices!
+	q := foldedP - vec2(0.45+0.1*sin(Time*1.5), 0.0)
+	q = rot2D(-Time*0.7) * q
+
+	// Simple diamond/box SDF inside the folded wedge
+	dBox := max(abs(q.x), abs(q.y)) - 0.14
+	// Concentric ring cuts
+	dRings := abs(sin(r*18.0-Time*2.0)) / 18.0
+
+	d := min(abs(dBox)-0.01, dRings)
+
+	// Neon glow rendering
+	glow := 0.008 / (d + 0.003)
+	tint := 0.5 + 0.5*cos(vec3(0.0, 2.0, 4.0)+r*4.0-Time)
+	col := tint * glow
+
+	// TODO 1: Change `slices := 8.0` to `6.0`, `10.0`, or `16.0` to see the symmetry shift.
+	// TODO 2: Map `slices` to your mouse X position: `slices := floor(3.0 + (Mouse.x/res.x)*13.0)`.
+	// TODO 3: Add radial domain repetition with `fract(r * 3.0)` before building `foldedP` for infinite nested mandalas.
+
+	return vec4(col, 1.0)
+}

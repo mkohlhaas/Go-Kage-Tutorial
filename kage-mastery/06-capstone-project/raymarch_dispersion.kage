@@ -1,0 +1,230 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(a float) mat2 {
+	c, s := cos(a), sin(a)
+	return mat2(c, -s, s, c)
+}
+
+func smin(a, b, k float) float {
+	h := clamp(0.5+0.5*(b-a)/k, 0.0, 1.0)
+	return mix(b, a, h) - k*h*(1.0-h)
+}
+
+func sdTorus(p vec3, t vec2) float {
+	q := vec2(length(p.xz)-t.x, p.y)
+	return length(q) - t.y
+}
+
+func sdRoundBox(p vec3, b vec3, r float) float {
+	q := abs(p) - b + vec3(r)
+	return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r
+}
+
+// Refractive Prism Sculpture SDF
+func mapGlass(p vec3) float {
+	tp := p - vec3(0.0, 0.15, 0.0)
+	tp.xy = rot2D(Time*0.7) * tp.xy
+	tp.yz = rot2D(Time*0.5) * tp.yz
+	dTorus := sdTorus(tp, vec2(0.85, 0.27))
+
+	spherePos := vec3(cos(Time*1.3)*1.05, 0.15+sin(Time*1.9)*0.3, sin(Time*1.3)*1.05)
+	dSphere := length(p-spherePos) - 0.38
+
+	return smin(dTorus, dSphere, 0.42)
+}
+
+// Opaque Environment SDF
+func mapOpaque(p vec3) float {
+	dGround := p.y + 1.2
+	pillarP := vec3(abs(p.x)-2.4, p.y, abs(p.z)-2.4)
+	dPillars := sdRoundBox(pillarP, vec3(0.28, 2.5, 0.28), 0.06)
+	return min(dGround, dPillars)
+}
+
+func mapScene(p vec3, side float) float {
+	dGlass := mapGlass(p) * side
+	if side < 0.0 {
+		return dGlass
+	}
+	return min(dGlass, mapOpaque(p))
+}
+
+func calcNormal(p vec3, side float) vec3 {
+	e := 0.001
+	return normalize(vec3(
+		mapScene(p+vec3(e, 0.0, 0.0), side)-mapScene(p-vec3(e, 0.0, 0.0), side),
+		mapScene(p+vec3(0.0, e, 0.0), side)-mapScene(p-vec3(0.0, e, 0.0), side),
+		mapScene(p+vec3(0.0, 0.0, e), side)-mapScene(p-vec3(0.0, 0.0, e), side),
+	))
+}
+
+func getSky(rd vec3) vec3 {
+	t := clamp(rd.y*0.8+0.3, 0.0, 1.0)
+	sky := mix(vec3(0.10, 0.14, 0.22), vec3(0.02, 0.03, 0.06), t)
+	sunDir := normalize(vec3(0.6, 0.85, -0.5))
+	sunGlow := pow(max(dot(rd, sunDir), 0.0), 64.0)
+	return sky + vec3(1.5, 1.3, 1.05)*sunGlow
+}
+
+func shadeOpaque(p, rd, n vec3, t float) vec3 {
+	albedo := vec3(0.92, 0.42, 0.32)
+	if p.y < -1.19 {
+		// High-contrast checkerboard makes rainbow prism dispersion pop vividly!
+		checker := mod(floor(p.x*1.8)+floor(p.z*1.8), 2.0)
+		albedo = mix(vec3(0.06, 0.08, 0.12), vec3(0.94, 0.92, 0.88), checker)
+	}
+
+	lightDir := normalize(vec3(0.6, 0.85, -0.5))
+	diff := max(dot(n, lightDir), 0.0)
+	skyBounce := clamp(0.5+0.5*n.y, 0.0, 1.0)
+	lit := albedo * (diff*vec3(1.1, 0.98, 0.85) + skyBounce*vec3(0.20, 0.28, 0.42))
+
+	fog := 1.0 - exp(-0.003*t*t)
+	return mix(lit, getSky(rd), fog)
+}
+
+// Traces a single wavelength channel (`ior`) through the glass sculpture
+func traceChannel(initRo, initRd vec3, ior float) vec3 {
+	ro := initRo
+	rd := initRd
+	col := vec3(0.0)
+	throughput := vec3(1.0)
+	side := 1.0
+
+	for bounce := 0; bounce < 5; bounce++ {
+		t := 0.0
+		hit := false
+
+		for i := 0; i < 72; i++ {
+			p := ro + rd*t
+			d := mapScene(p, side)
+			if d < 0.0018 {
+				hit = true
+				break
+			}
+			t += d
+			if t > 24.0 {
+				break
+			}
+		}
+
+		if !hit {
+			col += throughput * getSky(rd)
+			break
+		}
+
+		p := ro + rd*t
+		n := calcNormal(p, side)
+
+		// Very subtle crystal absorption so rainbow dispersion stays bright and clear
+		if side < 0.0 {
+			throughput *= exp(-vec3(0.06, 0.03, 0.04) * t)
+		}
+
+		if side > 0.0 && mapOpaque(p) < mapGlass(p) {
+			col += throughput * shadeOpaque(p, rd, n, t)
+			break
+		}
+
+		lightDir := normalize(vec3(0.6, 0.85, -0.5))
+
+		if side > 0.0 {
+			// Entering crystal
+			halfVec := normalize(lightDir - rd)
+			spec := pow(max(dot(n, halfVec), 0.0), 96.0)
+			fresnel := 0.04 + 0.96*pow(1.0-max(dot(n, -rd), 0.0), 5.0)
+
+			reflDir := reflect(rd, n)
+			col += throughput * (getSky(reflDir)*fresnel + vec3(1.3)*spec)
+
+			throughput *= (1.0 - fresnel)
+			rd = refract(rd, n, 1.0/ior)
+			ro = p - n*0.006
+			side = -1.0
+		} else {
+			// Exiting crystal
+			outNormal := -n
+			refracted := refract(rd, outNormal, ior)
+
+			if length(refracted) < 0.001 {
+				rd = reflect(rd, outNormal)
+				ro = p + outNormal*0.006
+			} else {
+				rd = refracted
+				ro = p + outNormal*0.006
+				side = 1.0
+			}
+		}
+	}
+	return col
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (vec2(dstPos.x, res.y-dstPos.y)*2.0 - res) / res.y
+
+	// Orbit camera
+	yaw := (Mouse.x/res.x - 0.5) * 6.28318
+	pitch := clamp((Mouse.y/res.y)*1.2+0.15, 0.1, 1.35)
+
+	camTarget := vec3(0.0, 0.0, 0.0)
+	camDist := 3.6
+	ro := camTarget + vec3(
+		sin(yaw)*cos(pitch)*camDist,
+		sin(pitch)*camDist,
+		cos(yaw)*cos(pitch)*camDist,
+	)
+
+	ww := normalize(camTarget - ro)
+	uu := normalize(cross(ww, vec3(0.0, 1.0, 0.0)))
+	vv := cross(uu, ww)
+	rd := normalize(uv.x*uu + uv.y*vv + 1.6*ww)
+
+	// Fast-path check: march primary ray until it hits glass OR opaque background
+	t := 0.0
+	hitGlass := false
+	hitOpaque := false
+	for i := 0; i < 72; i++ {
+		p := ro + rd*t
+		dg := mapGlass(p)
+		do := mapOpaque(p)
+		d := min(dg, do)
+		if d < 0.0018 {
+			if dg <= do {
+				hitGlass = true
+			} else {
+				hitOpaque = true
+			}
+			break
+		}
+		t += d
+		if t > 24.0 {
+			break
+		}
+	}
+
+	finalCol := vec3(0.0)
+
+	if hitGlass {
+		entryRo := ro + rd*max(t-0.01, 0.0)
+
+		// Trace Red (IOR 1.43), Green (IOR 1.52), and Blue (IOR 1.61) separately
+		r := traceChannel(entryRo, rd, 1.43).r
+		g := traceChannel(entryRo, rd, 1.52).g
+		b := traceChannel(entryRo, rd, 1.61).b
+		finalCol = vec3(r, g, b)
+	} else if hitOpaque {
+		p := ro + rd*t
+		n := calcNormal(p, 1.0)
+		finalCol = shadeOpaque(p, rd, n, t)
+	} else {
+		finalCol = getSky(rd)
+	}
+
+	finalCol = pow(clamp(finalCol, vec3(0.0), vec3(1.0)), vec3(0.4545))
+	return vec4(finalCol, 1.0)
+}

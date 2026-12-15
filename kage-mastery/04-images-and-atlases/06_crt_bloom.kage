@@ -1,0 +1,94 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+// Applies classic CRT barrel distortion to normalized [0.0, 1.0] UVs
+func curveUV(uv vec2, curvature float) vec2 {
+	centered := uv*2.0 - 1.0
+	offset := centered.yx * centered.yx * curvature
+	centered += centered * offset
+	return centered*0.5 + 0.5
+}
+
+// Helper to sample the input image safely inside its atlas bounds
+func sampleAtlas(uv vec2, origin vec2, size vec2) vec3 {
+	clamped := clamp(uv, vec2(0.0), vec2(1.0))
+	return imageSrc0At(origin + clamped*size).rgb
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	origin := imageSrc0Origin()
+	size := imageSrc0Size()
+	res := imageDstSize()
+
+	// 1. Convert current pixel to [0.0, 1.0] UV and apply convex CRT glass curvature
+	rawUV := (srcPos - origin) / size
+	uv := curveUV(rawUV, 0.16)
+
+	// 2. Rounded CRT Bezel Mask: return dark plastic frame outside [0.0, 1.0]
+	if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
+		// Subtle glass rim reflection along the inner bezel edge
+		edgeDist := max(max(-uv.x, uv.x-1.0), max(-uv.y, uv.y-1.0))
+		bezelRim := exp(-edgeDist*65.0) * 0.12
+		return vec4(vec3(bezelRim, bezelRim*1.1, bezelRim*1.3), 1.0)
+	}
+
+	// 3. Subtle convergence misalignment (red/blue electron guns slightly offset near edges)
+	edgeFactor := length(uv*2.0 - 1.0)
+	aberration := 0.0018 * edgeFactor
+	colR := sampleAtlas(uv+vec2(aberration, 0.0), origin, size).r
+	colG := sampleAtlas(uv, origin, size).g
+	colB := sampleAtlas(uv-vec2(aberration, 0.0), origin, size).b
+	sharpCol := vec3(colR, colG, colB)
+
+	// 4. Radial Phosphor Bloom: sample 12 neighbors to extract bright glowing highlights
+	bloomAcc := vec3(0.0)
+	const taps = 12
+	bloomRadius := 0.014
+	for i := 0; i < taps; i++ {
+		angle := float(i) * (6.2831853 / float(taps))
+		offset := vec2(cos(angle), sin(angle)) * bloomRadius * vec2(size.y/size.x, 1.0)
+		s := sampleAtlas(uv+offset, origin, size)
+		luma := dot(s, vec3(0.299, 0.587, 0.114))
+		// Keep only highlights above brightness 0.45
+		bloomAcc += s * smoothstep(0.45, 1.0, luma)
+	}
+	bloom := bloomAcc / float(taps)
+
+	col := sharpCol + bloom*0.85
+
+	// 5. Horizontal CRT Scanlines (modulated so bright pixels "bleed" wider into scanline gaps!)
+	scanPhase := uv.y * (res.y * 0.5) * 3.14159265
+	scanWave := 0.5 + 0.5*cos(scanPhase*2.0)
+	pixelBright := clamp(dot(col, vec3(0.333)), 0.0, 1.0)
+	scanline := mix(0.58+0.42*scanWave, 0.92+0.08*scanWave, pixelBright)
+	col *= scanline
+
+	// 6. Trinitron RGB Aperture Grille (subtle vertical R-G-B phosphor stripes)
+	subpixel := mod(floor(dstPos.x), 3.0)
+	grille := vec3(0.88, 0.88, 0.88)
+	if subpixel < 0.5 {
+		grille.r = 1.12
+	} else if subpixel < 1.5 {
+		grille.g = 1.12
+	} else {
+		grille.b = 1.12
+	}
+	col *= grille
+
+	// 7. Rolling CRT Refresh Hum Bar + Rounded Corner Vignette
+	humBar := 0.96 + 0.04*sin(uv.y*6.28318-Time*2.2)
+	vignetteUV := uv * (1.0 - uv.yx)
+	vignette := pow(clamp(vignetteUV.x*vignetteUV.y*18.0, 0.0, 1.0), 0.25)
+
+	col *= humBar * vignette * 1.15
+
+	// TODO 1: Chain this onto your 3D Mandelbox or Kaleidoscope shader:
+	//         `go run ./cmd/runner 02-sdfs-and-symmetry/03_kaleidoscope.kage 04-images-and-atlases/06_crt_bloom.kage`
+	// TODO 2: Adjust `curveUV(rawUV, 0.16)` from `0.0` (flat PVM broadcast monitor) to `0.32` (bubble-screen 1980s TV).
+	// TODO 3: Chain 3 passes together: `raymarch_3d.kage` -> `05_halftone_bayer.kage` -> `06_crt_bloom.kage`!
+
+	return vec4(clamp(col, vec3(0.0), vec3(1.0)), 1.0)
+}

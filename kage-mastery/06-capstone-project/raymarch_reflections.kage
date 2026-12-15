@@ -1,0 +1,200 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(a float) mat2 {
+	c, s := cos(a), sin(a)
+	return mat2(c, -s, s, c)
+}
+
+func smin(a, b, k float) float {
+	h := clamp(0.5+0.5*(b-a)/k, 0.0, 1.0)
+	return mix(b, a, h) - k*h*(1.0-h)
+}
+
+func sdTorus(p vec3, t vec2) float {
+	q := vec2(length(p.xz)-t.x, p.y)
+	return length(q) - t.y
+}
+
+func sdRoundBox(p vec3, b vec3, r float) float {
+	q := abs(p) - b + vec3(r)
+	return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r
+}
+
+func map(p vec3) float {
+	dGround := p.y + 1.2
+
+	tp := p - vec3(0.0, 0.1, 0.0)
+	tp.xy = rot2D(Time*0.7) * tp.xy
+	tp.yz = rot2D(Time*0.5) * tp.yz
+	dTorus := sdTorus(tp, vec2(0.85, 0.24))
+
+	spherePos := vec3(cos(Time*1.3)*1.1, 0.1+sin(Time*1.9)*0.35, sin(Time*1.3)*1.1)
+	dSphere := length(p-spherePos) - 0.36
+
+	pillarP := vec3(abs(p.x)-2.4, p.y, abs(p.z)-2.4)
+	dPillars := sdRoundBox(pillarP, vec3(0.28, 2.5, 0.28), 0.06)
+
+	dSculpture := smin(dTorus, dSphere, 0.45)
+	d := min(dSculpture, dGround)
+	d = min(d, dPillars)
+	return d
+}
+
+func calcNormal(p vec3) vec3 {
+	e := 0.001
+	return normalize(vec3(
+		map(p+vec3(e, 0.0, 0.0))-map(p-vec3(e, 0.0, 0.0)),
+		map(p+vec3(0.0, e, 0.0))-map(p-vec3(0.0, e, 0.0)),
+		map(p+vec3(0.0, 0.0, e))-map(p-vec3(0.0, 0.0, e)),
+	))
+}
+
+func calcSoftShadow(ro, rd vec3, mint, maxt, k float) float {
+	res := 1.0
+	t := mint
+	for i := 0; i < 40; i++ {
+		if t >= maxt {
+			break
+		}
+		h := map(ro + rd*t)
+		res = min(res, k*h/t)
+		t += clamp(h, 0.02, 0.25)
+		if res < 0.001 {
+			break
+		}
+	}
+	return clamp(res, 0.0, 1.0)
+}
+
+func calcAO(pos, nor vec3) float {
+	occ := 0.0
+	sca := 1.0
+	for i := 0; i < 4; i++ {
+		h := 0.02 + 0.12*float(i)/3.0
+		d := map(pos + h*nor)
+		occ += (h - d) * sca
+		sca *= 0.75
+	}
+	return clamp(1.0-2.5*occ, 0.0, 1.0)
+}
+
+// Helper for sky color so missed reflection rays pick up the environment gradient
+func getSky(rd vec3) vec3 {
+	t := clamp(rd.y*0.8+0.3, 0.0, 1.0)
+	sky := mix(vec3(0.10, 0.14, 0.22), vec3(0.02, 0.03, 0.06), t)
+	// Add a bright sun disc in the sky so glossy objects catch sharp sun reflections
+	sunDir := normalize(vec3(0.6, 0.85, -0.5))
+	sunGlow := pow(max(dot(rd, sunDir), 0.0), 64.0)
+	return sky + vec3(1.2, 1.05, 0.85)*sunGlow
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (vec2(dstPos.x, res.y-dstPos.y)*2.0 - res) / res.y
+
+	// Camera setup
+	yaw := (Mouse.x/res.x - 0.5) * 6.28318
+	pitch := clamp((Mouse.y/res.y)*1.2+0.15, 0.1, 1.35)
+
+	camTarget := vec3(0.0, 0.0, 0.0)
+	camDist := 3.8
+	ro := camTarget + vec3(
+		sin(yaw)*cos(pitch)*camDist,
+		sin(pitch)*camDist,
+		cos(yaw)*cos(pitch)*camDist,
+	)
+
+	ww := normalize(camTarget - ro)
+	uu := normalize(cross(ww, vec3(0.0, 1.0, 0.0)))
+	vv := cross(uu, ww)
+	rd := normalize(uv.x*uu + uv.y*vv + 1.6*ww)
+
+	finalCol := vec3(0.0)
+	throughput := vec3(1.0) // Tracks remaining reflection energy across bounces
+
+	// 3-Bounce Iterative Raymarching Loop (0 = primary view, 1 = 1st reflection, 2 = 2nd reflection)
+	for bounce := 0; bounce < 3; bounce++ {
+		t := 0.0
+		hit := false
+
+		// Use fewer steps on secondary bounces to keep frame rates high
+		maxSteps := 84
+		if bounce > 0 {
+			maxSteps = 48
+		}
+
+		for i := 0; i < 84; i++ {
+			if i >= maxSteps {
+				break
+			}
+			p := ro + rd*t
+			d := map(p)
+			if d < 0.0015 {
+				hit = true
+				break
+			}
+			t += d
+			if t > 28.0 {
+				break
+			}
+		}
+
+		// If the ray misses all geometry, sample the sky and stop bouncing
+		if !hit {
+			finalCol += throughput * getSky(rd)
+			break
+		}
+
+		p := ro + rd*t
+		n := calcNormal(p)
+
+		// Assign material properties: glossy floor vs. metallic coral/gold sculpture
+		albedo := vec3(0.95, 0.45, 0.35)
+		baseReflectivity := 0.45
+		if p.y < -1.19 {
+			checker := mod(floor(p.x*1.5)+floor(p.z*1.5), 2.0)
+			albedo = mix(vec3(0.08, 0.10, 0.15), vec3(0.18, 0.22, 0.30), checker)
+			baseReflectivity = 0.35 // Polished dark marble floor
+		}
+
+		// Direct lighting at hit point
+		lightDir := normalize(vec3(0.6, 0.85, -0.5))
+		diff := max(dot(n, lightDir), 0.0)
+		shadow := calcSoftShadow(p+n*0.005, lightDir, 0.02, 10.0, 14.0)
+		ao := calcAO(p, n)
+
+		halfVec := normalize(lightDir - rd)
+		spec := pow(max(dot(n, halfVec), 0.0), 48.0)
+		skyBounce := clamp(0.5+0.5*n.y, 0.0, 1.0)
+
+		lit := albedo * (diff*shadow*vec3(1.1, 0.98, 0.85) + skyBounce*vec3(0.18, 0.26, 0.40)*ao)
+		lit += vec3(1.0, 0.95, 0.90) * spec * shadow * 0.55
+
+		// Distance fog
+		fog := 1.0 - exp(-0.004*t*t)
+		lit = mix(lit, getSky(rd), fog)
+
+		// Schlick Fresnel approximation: grazing edges become mirror-like
+		fresnel := baseReflectivity + (1.0-baseReflectivity)*pow(1.0-max(dot(n, -rd), 0.0), 4.0)
+		fresnel *= (1.0 - fog) // Distant fogged surfaces stop reflecting
+
+		// Add this surface's direct color (attenuated by how much light gets reflected vs absorbed)
+		finalCol += throughput * lit * (1.0 - fresnel*0.65)
+
+		// Prepare ray for the next bounce!
+		throughput *= fresnel
+		if max(throughput.x, max(throughput.y, throughput.z)) < 0.02 {
+			break
+		}
+		ro = p + n*0.005
+		rd = reflect(rd, n)
+	}
+
+	// Gamma correction
+	finalCol = pow(clamp(finalCol, vec3(0.0), vec3(1.0)), vec3(0.4545))
+	return vec4(finalCol, 1.0)
+}

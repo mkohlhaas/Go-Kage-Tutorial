@@ -1,0 +1,58 @@
+//kage:unit pixels
+package main
+
+var Cursor vec2
+var Pressed float
+var Reset float
+var Feed float
+var Kill float
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+
+	// Initialize canvas: U = 1.0 everywhere, with a small V = 1.0 seed square in the middle
+	if Reset > 0.5 {
+		centerDist := abs(dstPos.xy - res*0.5)
+		if centerDist.x < 12.0 && centerDist.y < 12.0 {
+			return vec4(0.5, 0.25, 0.0, 1.0)
+		}
+		return vec4(1.0, 0.0, 0.0, 1.0)
+	}
+
+	// Read current pixel's chemical concentrations (U = .r, V = .g)
+	center := imageSrc0At(srcPos).rg
+
+	// 3x3 Laplacian filter (measures difference between neighbors and center)
+	laplacian := center * -1.0
+	laplacian += imageSrc0At(srcPos+vec2(-1.0, 0.0)).rg * 0.20
+	laplacian += imageSrc0At(srcPos+vec2(1.0, 0.0)).rg * 0.20
+	laplacian += imageSrc0At(srcPos+vec2(0.0, -1.0)).rg * 0.20
+	laplacian += imageSrc0At(srcPos+vec2(0.0, 1.0)).rg * 0.20
+	laplacian += imageSrc0At(srcPos+vec2(-1.0, -1.0)).rg * 0.05
+	laplacian += imageSrc0At(srcPos+vec2(1.0, -1.0)).rg * 0.05
+	laplacian += imageSrc0At(srcPos+vec2(-1.0, 1.0)).rg * 0.05
+	laplacian += imageSrc0At(srcPos+vec2(1.0, 1.0)).rg * 0.05
+
+	u := center.r
+	v := center.g
+
+	// Gray-Scott PDE step: diffusion rates dU = 1.0, dV = 0.5
+	uvv := u * v * v
+	du := 1.0*laplacian.r - uvv + Feed*(1.0-u)
+	dv := 0.5*laplacian.g + uvv - (Feed+Kill)*v
+
+	nextU := clamp(u+du, 0.0, 1.0)
+	nextV := clamp(v+dv, 0.0, 1.0)
+
+	// Clicking or dragging injects fresh chemical V under the cursor
+	if Pressed > 0.5 && distance(dstPos.xy, Cursor) < 10.0 {
+		nextV = 0.5
+	}
+
+	// TODO 1: Spatial parameter map! Make `Feed` vary smoothly from top to bottom of the screen:
+	//         localFeed := Feed + ((dstPos.y / res.y) - 0.5) * 0.015
+	//         (This creates a gradient of spots morphing into stripes and mazes on one canvas!)
+	// TODO 2: Change `dV := 0.5*laplacian.g` to `0.42` or `0.55` to see how diffusion speed alters branch thickness.
+
+	return vec4(nextU, nextV, 0.0, 1.0)
+}

@@ -1,0 +1,70 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func hash21(p vec2) float {
+	p = fract(p * vec2(127.1, 311.7))
+	p += dot(p, p+34.23)
+	return fract(p.x * p.y)
+}
+
+// Smooth 2D Value Noise in [0.0, 1.0]
+func noise(p vec2) float {
+	i := floor(p)
+	f := fract(p)
+
+	// Quintic Hermite interpolation curve for smooth derivatives
+	u := f * f * f * (f*(f*6.0-15.0) + 10.0)
+
+	// Sample the 4 corners of the grid cell
+	a := hash21(i + vec2(0.0, 0.0))
+	b := hash21(i + vec2(1.0, 0.0))
+	c := hash21(i + vec2(0.0, 1.0))
+	d := hash21(i + vec2(1.0, 1.0))
+
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y)
+}
+
+// Fractional Brownian Motion: sums 5 octaves of noise at doubling frequencies
+func fbm(p vec2) float {
+	val := 0.0
+	amp := 0.5
+	// Rotation matrix breaks up axis-aligned grid artifacts between octaves
+	rot := mat2(0.80, -0.60, 0.60, 0.80)
+
+	for i := 0; i < 5; i++ {
+		val += amp * noise(p)
+		p = rot*p*2.02 + vec2(1.7, 9.2)
+		amp *= 0.5
+	}
+	return val
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (dstPos.xy*2.0 - res) / res.y
+	m := (Mouse*2.0 - res) / res.y
+
+	p := uv*2.2 + vec2(Time*0.15, 0.0)
+
+	// Domain Warping: feed fBm into another fBm for swirling liquid/smoke folds!
+	q := vec2(
+		fbm(p+vec2(0.0, 0.0)),
+		fbm(p+vec2(5.2, 1.3)),
+	)
+
+	warpStrength := 1.8 + length(m)*1.5
+	n := fbm(p + warpStrength*q + vec2(Time*0.1, -Time*0.08))
+
+	// Map noise intensity to deep indigo -> teal -> warm gold highlights
+	col := mix(vec3(0.04, 0.06, 0.14), vec3(0.10, 0.55, 0.70), smoothstep(0.15, 0.65, n))
+	col = mix(col, vec3(0.98, 0.85, 0.55), smoothstep(0.60, 0.92, n))
+
+	// TODO 1: Compare single-octave `noise(p)` vs multi-octave `fbm(p)` without domain warping (`n := fbm(p)`).
+	// TODO 2: Create sharp electric lightning/marble veins using ridged noise: `1.0 - abs(noise(p)*2.0 - 1.0)`.
+	// TODO 3: Add a second layer of domain warping `r := vec2(fbm(p + 2.0*q + Time*0.1), ...)` for ultra-detailed fluid swirls.
+
+	return vec4(col, 1.0)
+}

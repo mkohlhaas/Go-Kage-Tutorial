@@ -1,0 +1,37 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+// Procedural cosine palette: maps any value t in [0, 1] to an RGB color
+func palette(t float) vec3 {
+	a := vec3(0.5, 0.5, 0.5)
+	b := vec3(0.5, 0.5, 0.5)
+	c := vec3(1.0, 1.0, 1.0)
+	d := vec3(0.00, 0.33, 0.67) // Phase offsets for R, G, B
+	return a + b*cos(6.28318*(c*t+d))
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (dstPos.xy*2.0 - res) / res.y
+
+	// Create an interference pattern combining radial distance and angle
+	dist := length(uv)
+	angle := atan2(uv.y, uv.x)
+
+	pattern := sin(dist*8.0-Time*2.0)*0.5 + cos(angle*3.0+Time)*0.5
+
+	// Feed the pattern + Time into the cosine palette
+	col := palette(pattern*0.4 + dist*0.5 - Time*0.15)
+
+	// Add subtle dark vignette near the corners
+	col *= 1.0 - 0.35*dist
+
+	// TODO 1: Experiment with `d` inside palette()—try `vec3(0.263, 0.416, 0.557)` for sunset/neon tones.
+	// TODO 2: Posterize `pattern` into 6 crisp color bands using `floor(pattern * 6.0) / 6.0`.
+	// TODO 3: Use `Mouse.x / res.x` to shift the color phase `d` dynamically as you move the mouse.
+
+	return vec4(col, 1.0)
+}

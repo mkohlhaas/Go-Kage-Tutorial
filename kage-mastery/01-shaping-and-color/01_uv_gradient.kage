@@ -1,0 +1,31 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+
+	// 1. Normalize pixel position to [0.0, 1.0]
+	uv := dstPos.xy / res
+
+	// 2. Center coordinates to [-1.0, 1.0] and fix aspect ratio so circles aren't ovals
+	centered := (dstPos.xy*2.0 - res) / res.y
+	mouseCentered := (Mouse*2.0 - res) / res.y
+
+	// Base UV color gradient (Red = X, Green = Y, Blue pulses with Time)
+	col := vec3(uv.x, uv.y, 0.5+0.5*sin(Time))
+
+	// Draw a distance glow around the mouse cursor using aspect-corrected space
+	d := length(centered - mouseCentered)
+	spotlight := smoothstep(0.4, 0.0, d)
+	col = mix(col, vec3(1.0, 0.95, 0.8), spotlight)
+
+	// TODO 1: Comment out the spotlight above and try visualizing `centered` directly:
+	//         col = vec3(abs(centered.x), abs(centered.y), 0.2)
+	// TODO 2: Divide the screen into a 4x4 grid of repeating [0, 1] gradients using fract(uv * 4.0).
+	// TODO 3: Make the grid animate diagonally over time before calling fract().
+
+	return vec4(col, 1.0)
+}

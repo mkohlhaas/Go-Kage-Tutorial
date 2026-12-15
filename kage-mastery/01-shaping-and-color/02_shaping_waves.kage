@@ -1,0 +1,36 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+// Helper that returns 1.0 when `y` is close to `curveY`, fading smoothly to 0.0
+func plotLine(y float, curveY float, thickness float) float {
+	return smoothstep(thickness, 0.0, abs(y-curveY))
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := dstPos.xy / res
+
+	// Flip Y so 0.0 is bottom and 1.0 is top (like a standard math graph)
+	uv.y = 1.0 - uv.y
+
+	// A smooth diagonal ramp shaped with smoothstep
+	curve := smoothstep(0.1, 0.9, uv.x)
+
+	// Draw the curve line and a soft gradient fill underneath it
+	line := plotLine(uv.y, curve, 0.015)
+	fill := smoothstep(curve+0.02, curve-0.25, uv.y) * 0.35
+
+	bg := vec3(0.06, 0.07, 0.11)
+	col := bg + vec3(0.15, 0.65, 0.95)*fill
+	col = mix(col, vec3(0.4, 0.95, 1.0), line)
+
+	// TODO 1: Replace `curve` with a moving sine wave:
+	//         curve := 0.5 + 0.25*sin(uv.x*10.0 + Time*3.0)
+	// TODO 2: Add a second wave (`curve2`) using `cos()` and plot it in warm coral `vec3(0.95, 0.4, 0.33)`.
+	// TODO 3: Use `Mouse.y / res.y` to control the amplitude (height) of your wave interactively.
+
+	return vec4(col, 1.0)
+}

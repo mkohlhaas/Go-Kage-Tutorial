@@ -1,0 +1,74 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+// Deterministic 2D -> 2D hash returning a point in [0.0, 1.0)
+func hash22(p vec2) vec2 {
+	p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))
+	return fract(sin(p) * 43758.5453)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (dstPos.xy*2.0 - res) / res.y
+	m := (Mouse*2.0 - res) / res.y
+
+	scale := 5.5
+	p := uv * scale
+	mScaled := m * scale
+
+	n := floor(p) // Current integer grid cell
+	f := fract(p) // Local coordinate inside cell [0..1]
+
+	f1 := 8.0        // Distance to closest feature point
+	f2 := 8.0        // Distance to second-closest feature point
+	closestID := vec2(0.0)
+
+	// Search the 3x3 neighborhood of cells around the current pixel
+	for j := -1; j <= 1; j++ {
+		for i := -1; i <= 1; i++ {
+			neighbor := vec2(float(i), float(j))
+			cellID := n + neighbor
+
+			// Animate each cell's feature point smoothly in a loop
+			rnd := hash22(cellID)
+			pt := neighbor + 0.5 + 0.42*sin(Time*1.3+6.28318*rnd) - f
+
+			// Gently push cell points away from the mouse cursor
+			worldPt := cellID + 0.5 + 0.42*sin(Time*1.3+6.28318*rnd)
+			toMouse := worldPt - mScaled
+			pt += normalize(toMouse+vec2(0.0001)) * exp(-length(toMouse)*0.8) * 0.45
+
+			d := length(pt)
+			if d < f1 {
+				f2 = f1
+				f1 = d
+				closestID = cellID
+			} else if d < f2 {
+				f2 = d
+			}
+		}
+	}
+
+	// `edgeDist` is 0.0 right along the boundary between two neighboring cells!
+	edgeDist := f2 - f1
+
+	// Unique vibrant color per cell ID
+	cellRnd := hash22(closestID)
+	cellColor := 0.5 + 0.5*cos(vec3(0.0, 2.1, 4.2)+cellRnd.x*6.283+Time*0.3)
+
+	// Shade interior like beveled stained glass + glowing golden-white lead borders
+	bevel := smoothstep(0.0, 0.35, edgeDist)
+	col := cellColor * (0.45 + 0.65*bevel) * (1.0 - f1*0.35)
+
+	border := 1.0 - smoothstep(0.02, 0.06, edgeDist)
+	col = mix(col, vec3(1.0, 0.94, 0.80), border)
+
+	// TODO 1: Replace `d := length(pt)` (Euclidean) with Manhattan distance `abs(pt.x) + abs(pt.y)` for geometric crystals!
+	// TODO 2: Invert the colors (`1.0 - f1`) to turn the cells into organic biological spheres or reptile scales.
+	// TODO 3: Feed `edgeDist` as a heightmap into finite-difference 3D normals for bumpy hammered-glass lighting.
+
+	return vec4(col, 1.0)
+}

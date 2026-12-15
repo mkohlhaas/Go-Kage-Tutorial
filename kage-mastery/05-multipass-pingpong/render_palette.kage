@@ -1,0 +1,31 @@
+//kage:unit pixels
+package main
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	chem := imageSrc0At(srcPos).rg
+	v := chem.g
+
+	// Estimate 3D surface slope from neighboring V concentrations for fake 3D lighting
+	vx := imageSrc0At(srcPos+vec2(1.0, 0.0)).g - imageSrc0At(srcPos+vec2(-1.0, 0.0)).g
+	vy := imageSrc0At(srcPos+vec2(0.0, 1.0)).g - imageSrc0At(srcPos+vec2(0.0, -1.0)).g
+	normal := normalize(vec3(-vx*6.0, -vy*6.0, 1.0))
+
+	lightDir := normalize(vec3(0.6, -0.7, 0.8))
+	diff := max(dot(normal, lightDir), 0.0)
+	spec := pow(max(dot(reflect(-lightDir, normal), vec3(0.0, 0.0, 1.0)), 0.0), 16.0)
+
+	// Map chemical V concentration to deep ocean navy -> coral -> cream
+	cBg := vec3(0.05, 0.07, 0.14)
+	cMid := vec3(0.92, 0.35, 0.30)
+	cTop := vec3(0.98, 0.92, 0.78)
+
+	albedo := mix(cBg, cMid, smoothstep(0.05, 0.25, v))
+	albedo = mix(albedo, cTop, smoothstep(0.25, 0.45, v))
+
+	col := albedo*(0.45+0.65*diff) + vec3(1.0, 0.95, 0.85)*spec*0.35*smoothstep(0.05, 0.2, v)
+
+	// TODO 1: Swap the colors to bioluminescent deep-sea cyan/emerald or monochrome ink-on-paper.
+	// TODO 2: Add an interactive mouse flashlight that moves `lightDir` dynamically with your cursor.
+
+	return vec4(col, 1.0)
+}

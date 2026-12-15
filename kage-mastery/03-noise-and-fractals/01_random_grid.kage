@@ -1,0 +1,52 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+// Deterministic 2D -> 1D pseudo-random hash in [0.0, 1.0)
+func hash21(p vec2) float {
+	p = fract(p * vec2(123.34, 456.21))
+	p += dot(p, p+45.32)
+	return fract(p.x * p.y)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (dstPos.xy*2.0 - res) / res.y
+
+	// Pan slowly across the infinite grid
+	uv += vec2(Time*0.35, Time*0.2)
+
+	// Scale space into a 10x10 grid
+	scale := 10.0
+	gridUV := uv * scale
+
+	// Integer cell coordinate (unique ID for each tile) + local tile UV [-0.5, 0.5]
+	id := floor(gridUV)
+	f := fract(gridUV) - 0.5
+
+	// Pick a deterministic random number [0..1] for this cell
+	rnd := hash21(id)
+
+	// Flip tile horizontally 50% of the time to create a continuous Truchet maze
+	if rnd > 0.5 {
+		f.x = -f.x
+	}
+
+	// Distance to a diagonal line across the tile: abs(x + y) / sqrt(2)
+	d := abs(f.x+f.y) * 0.7071
+	line := 1.0 - smoothstep(0.06, 0.09, d)
+
+	// Color shifts subtly per tile ID
+	tileTint := 0.5 + 0.5*cos(vec3(0.0, 2.0, 4.0)+rnd*6.283+Time*0.5)
+	bg := vec3(0.05, 0.06, 0.10)
+	col := mix(bg, tileTint, line)
+
+	// TODO 1: Replace the diagonal line `d` with two quarter-circle arcs in opposite corners:
+	//         d := min(abs(length(f - vec2(0.5)) - 0.5), abs(length(f + vec2(0.5)) - 0.5))
+	// TODO 2: Visualize raw `rnd` per tile (`col = vec3(rnd)`) to inspect the underlying hash pattern.
+	// TODO 3: Animate tile flips over time by replacing `rnd > 0.5` with `sin(rnd*6.283 + Time*2.0) > 0.0`.
+
+	return vec4(col, 1.0)
+}

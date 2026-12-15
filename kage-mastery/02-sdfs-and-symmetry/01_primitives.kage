@@ -1,0 +1,61 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+// Signed distance to a circle of radius r
+func sdCircle(p vec2, r float) float {
+	return length(p) - r
+}
+
+// Signed distance to a rounded box with half-extents b and corner radius r
+func sdBox(p vec2, b vec2, r float) float {
+	q := abs(p) - b + vec2(r)
+	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r
+}
+
+// Signed distance to a line segment from a to b
+func sdSegment(p, a, b vec2) float {
+	pa := p - a
+	ba := b - a
+	h := clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)
+	return length(pa - ba*h)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	// Normalized centered space: Y goes from -1.0 to 1.0
+	p := (dstPos.xy*2.0 - res) / res.y
+	m := (Mouse*2.0 - res) / res.y
+
+	// 1. Base rounded square at the center
+	dSquare := sdBox(p, vec2(0.45, 0.45), 0.08)
+
+	// 2. Circle following the mouse cursor
+	dCursor := sdCircle(p-m, 0.25)
+
+	// 3. Boolean Subtraction: carve the mouse circle out of the square!
+	//    Try swapping this to:
+	//    - Union:        d := min(dSquare, dCursor)
+	//    - Intersection: d := max(dSquare, dCursor)
+	d := max(dSquare, -dCursor)
+
+	// Visualize the distance field lines in the background (classic Inigo Quilez style)
+	col := vec3(0.10, 0.12, 0.18)
+	if d > 0.0 {
+		col = mix(vec3(0.08, 0.10, 0.15), vec3(0.14, 0.20, 0.30), 0.5+0.5*cos(d*60.0))
+	} else {
+		col = mix(vec3(0.15, 0.45, 0.65), vec3(0.25, 0.75, 0.90), 0.5+0.5*cos(d*60.0))
+	}
+
+	// Crisp anti-aliased edge right at d == 0
+	edge := 1.0 - smoothstep(0.0, 0.012, abs(d))
+	col = mix(col, vec3(1.0, 0.95, 0.85), edge)
+
+	// TODO 1: Change `d := max(dSquare, -dCursor)` to `min(dSquare, dCursor)` (Union) and `max(dSquare, dCursor)` (Intersection).
+	// TODO 2: Add a glowing capsule/line from the center `(0,0)` to `m` using `sdSegment(p, vec2(0.0), m) - 0.02`.
+	// TODO 3: Turn the shape into a hollow ring/outline by wrapping `d = abs(d) - 0.03` before drawing.
+
+	return vec4(col, 1.0)
+}

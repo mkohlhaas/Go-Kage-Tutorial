@@ -1,0 +1,35 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	origin := imageSrc0Origin()
+	size := imageSrc0Size()
+
+	// Convert atlas pixel coordinate `srcPos` into normalized [0.0, 1.0] UV
+	uv := (srcPos - origin) / size
+
+	// Control glitch intensity via mouse X distance from center + subtle pulse
+	res := imageDstSize()
+	strength := (Mouse.x / res.x) * 0.04
+	scanline := sin(uv.y*120.0 + Time*10.0) * 0.003
+
+	// Offset Red left, keep Green centered, offset Blue right
+	uvR := clamp(uv+vec2(-strength+scanline, 0.0), vec2(0.0), vec2(1.0))
+	uvG := clamp(uv+vec2(scanline, 0.0), vec2(0.0), vec2(1.0))
+	uvB := clamp(uv+vec2(strength+scanline, 0.0), vec2(0.0), vec2(1.0))
+
+	// Convert normalized UVs back to atlas pixel coordinates before sampling!
+	r := imageSrc0At(origin + uvR*size).r
+	g := imageSrc0At(origin + uvG*size).g
+	b := imageSrc0At(origin + uvB*size).b
+	a := imageSrc0At(srcPos).a
+
+	// TODO 1: Run this with your own photo: `go run ./cmd/runner -i photo.png 04-images-and-atlases/01_chromatic_glitch.kage`.
+	// TODO 2: Add horizontal VHS block-tearing by shifting `uv.x` when `sin(floor(uv.y*25.0) + floor(Time*12.0)) > 0.85`.
+	// TODO 3: Add dark CRT scanlines by multiplying RGB by `0.85 + 0.15*sin(dstPos.y * 3.14159)`.
+
+	return vec4(r, g, b, a)
+}

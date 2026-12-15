@@ -1,0 +1,200 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(a float) mat2 {
+	c, s := cos(a), sin(a)
+	return mat2(c, -s, s, c)
+}
+
+func smin(a, b, k float) float {
+	h := clamp(0.5+0.5*(b-a)/k, 0.0, 1.0)
+	return mix(b, a, h) - k*h*(1.0-h)
+}
+
+func sdTorus(p vec3, t vec2) float {
+	q := vec2(length(p.xz)-t.x, p.y)
+	return length(q) - t.y
+}
+
+func sdRoundBox(p vec3, b vec3, r float) float {
+	q := abs(p) - b + vec3(r)
+	return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r
+}
+
+// 1. Refractive Glass Sculpture SDF
+func mapGlass(p vec3) float {
+	tp := p - vec3(0.0, 0.15, 0.0)
+	tp.xy = rot2D(Time*0.7) * tp.xy
+	tp.yz = rot2D(Time*0.5) * tp.yz
+	dTorus := sdTorus(tp, vec2(0.85, 0.26))
+
+	spherePos := vec3(cos(Time*1.3)*1.05, 0.15+sin(Time*1.9)*0.3, sin(Time*1.3)*1.05)
+	dSphere := length(p-spherePos) - 0.38
+
+	return smin(dTorus, dSphere, 0.42)
+}
+
+// 2. Opaque Environment SDF (checkerboard floor + corner pillars)
+func mapOpaque(p vec3) float {
+	dGround := p.y + 1.2
+	pillarP := vec3(abs(p.x)-2.4, p.y, abs(p.z)-2.4)
+	dPillars := sdRoundBox(pillarP, vec3(0.28, 2.5, 0.28), 0.06)
+	return min(dGround, dPillars)
+}
+
+// Combined scene distance (multiplies glass distance by `side` so rays can march inside!)
+func mapScene(p vec3, side float) float {
+	dGlass := mapGlass(p) * side
+	if side < 0.0 {
+		// While inside glass, only look for the glass exit boundary
+		return dGlass
+	}
+	return min(dGlass, mapOpaque(p))
+}
+
+func calcNormal(p vec3, side float) vec3 {
+	e := 0.001
+	return normalize(vec3(
+		mapScene(p+vec3(e, 0.0, 0.0), side)-mapScene(p-vec3(e, 0.0, 0.0), side),
+		mapScene(p+vec3(0.0, e, 0.0), side)-mapScene(p-vec3(0.0, e, 0.0), side),
+		mapScene(p+vec3(0.0, 0.0, e), side)-mapScene(p-vec3(0.0, 0.0, e), side),
+	))
+}
+
+func getSky(rd vec3) vec3 {
+	t := clamp(rd.y*0.8+0.3, 0.0, 1.0)
+	sky := mix(vec3(0.12, 0.16, 0.25), vec3(0.02, 0.03, 0.06), t)
+	sunDir := normalize(vec3(0.6, 0.85, -0.5))
+	sunGlow := pow(max(dot(rd, sunDir), 0.0), 64.0)
+	return sky + vec3(1.4, 1.2, 0.95)*sunGlow
+}
+
+// Shade opaque surfaces (floor & pillars) seen directly or through the glass
+func shadeOpaque(p, rd, n vec3, t float) vec3 {
+	albedo := vec3(0.92, 0.42, 0.32) // Warm coral pillars
+	if p.y < -1.19 {
+		checker := mod(floor(p.x*1.5)+floor(p.z*1.5), 2.0)
+		albedo = mix(vec3(0.10, 0.13, 0.19), vec3(0.85, 0.82, 0.75), checker)
+	}
+
+	lightDir := normalize(vec3(0.6, 0.85, -0.5))
+	diff := max(dot(n, lightDir), 0.0)
+
+	// Fake caustic brightening on the floor directly beneath the glass sculpture!
+	caustic := exp(-length(p.xz)*1.1) * 0.65 * step(p.y, -1.18)
+
+	skyBounce := clamp(0.5+0.5*n.y, 0.0, 1.0)
+	lit := albedo * (diff*vec3(1.1, 0.98, 0.85) + skyBounce*vec3(0.20, 0.28, 0.42) + vec3(0.3, 0.8, 0.9)*caustic)
+
+	fog := 1.0 - exp(-0.003*t*t)
+	return mix(lit, getSky(rd), fog)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (vec2(dstPos.x, res.y-dstPos.y)*2.0 - res) / res.y
+
+	// Camera setup
+	yaw := (Mouse.x/res.x - 0.5) * 6.28318
+	pitch := clamp((Mouse.y/res.y)*1.2+0.15, 0.1, 1.35)
+
+	camTarget := vec3(0.0, 0.0, 0.0)
+	camDist := 3.6
+	ro := camTarget + vec3(
+		sin(yaw)*cos(pitch)*camDist,
+		sin(pitch)*camDist,
+		cos(yaw)*cos(pitch)*camDist,
+	)
+
+	ww := normalize(camTarget - ro)
+	uu := normalize(cross(ww, vec3(0.0, 1.0, 0.0)))
+	vv := cross(uu, ww)
+	rd := normalize(uv.x*uu + uv.y*vv + 1.65*ww)
+
+	const IOR = 1.52 // Crown glass Index of Refraction
+	finalCol := vec3(0.0)
+	throughput := vec3(1.0)
+	side := 1.0 // 1.0 = outside in air, -1.0 = inside glass
+
+	// Up to 5 refraction/reflection interactions (entry -> internal bounce -> exit -> floor)
+	for bounce := 0; bounce < 5; bounce++ {
+		t := 0.0
+		hit := false
+
+		for i := 0; i < 80; i++ {
+			p := ro + rd*t
+			d := mapScene(p, side)
+			if d < 0.0015 {
+				hit = true
+				break
+			}
+			t += d
+			if t > 26.0 {
+				break
+			}
+		}
+
+		if !hit {
+			finalCol += throughput * getSky(rd)
+			break
+		}
+
+		p := ro + rd*t
+		n := calcNormal(p, side)
+
+		// Beer's Law: absorb warm red light as the ray travels through the glass volume
+		if side < 0.0 {
+			absorption := vec3(0.45, 0.08, 0.12) // Leaves vibrant sea-glass cyan/emerald tint
+			throughput *= exp(-absorption * t)
+		}
+
+		// Did we hit an opaque surface (floor or pillar)?
+		if side > 0.0 && mapOpaque(p) < mapGlass(p) {
+			finalCol += throughput * shadeOpaque(p, rd, n, t)
+			break
+		}
+
+		// Otherwise, we hit the glass boundary!
+		lightDir := normalize(vec3(0.6, 0.85, -0.5))
+
+		if side > 0.0 {
+			// --- ENTERING GLASS (Air -> Glass) ---
+			// Add crisp white specular glint + grazing Fresnel reflection on the outer glass surface
+			halfVec := normalize(lightDir - rd)
+			spec := pow(max(dot(n, halfVec), 0.0), 96.0)
+			fresnel := 0.04 + 0.96*pow(1.0-max(dot(n, -rd), 0.0), 5.0)
+
+			// Mix in a quick sky reflection at grazing edges + sharp sun highlight
+			reflDir := reflect(rd, n)
+			finalCol += throughput * (getSky(reflDir)*fresnel + vec3(1.3)*spec)
+
+			// Bend ray inward via Snell's Law and step inside the glass
+			throughput *= (1.0 - fresnel)
+			rd = refract(rd, n, 1.0/IOR)
+			ro = p - n*0.006
+			side = -1.0
+		} else {
+			// --- EXITING GLASS (Glass -> Air) ---
+			// Note: `n` points inward when `side == -1`, so pass `-n` as the outward surface normal
+			outNormal := -n
+			refracted := refract(rd, outNormal, IOR)
+
+			if length(refracted) < 0.001 {
+				// Total Internal Reflection (TIR): ray hits at too shallow an angle to escape!
+				rd = reflect(rd, outNormal)
+				ro = p + outNormal*0.006
+			} else {
+				// Ray escapes back into the air toward the checkerboard floor & pillars
+				rd = refracted
+				ro = p + outNormal*0.006
+				side = 1.0
+			}
+		}
+	}
+
+	finalCol = pow(clamp(finalCol, vec3(0.0), vec3(1.0)), vec3(0.4545))
+	return vec4(finalCol, 1.0)
+}

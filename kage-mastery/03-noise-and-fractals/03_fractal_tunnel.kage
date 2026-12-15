@@ -1,0 +1,57 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(angle float) mat2 {
+	c, s := cos(angle), sin(angle)
+	return mat2(c, -s, s, c)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (dstPos.xy*2.0 - res) / res.y
+	m := (Mouse*2.0 - res) / res.y
+
+	// Interactive fold angle controlled gently by mouse + time
+	foldAngle := 0.45 + sin(Time*0.3)*0.25 + m.x*0.4
+
+	p := uv
+	scale := 1.0
+	acc := vec3(0.0)
+
+	// Fold and mirror space 6 times to build recursive fractal geometry
+	for i := 0; i < 6; i++ {
+		// 1. Mirror across X and Y axes
+		p = abs(p)
+
+		// 2. Fold across diagonal line (x = y)
+		if p.x < p.y {
+			p = p.yx
+		}
+
+		// 3. Shift, rotate, and zoom in
+		p -= vec2(0.55, 0.22)
+		p = rot2D(foldAngle) * p
+		p *= 1.65
+		scale *= 1.65
+
+		// Measure distance to a glowing line segment in the folded coordinate frame
+		d := abs(p.y) / scale
+		glow := 0.0025 / (d + 0.0015)
+
+		// Accumulate iridescent color per fractal depth layer
+		layerCol := 0.5 + 0.5*cos(vec3(0.0, 2.1, 4.2)+float(i)*0.7-Time*0.6)
+		acc += layerCol * glow * 0.35
+	}
+
+	// Tone-map bright overlapping neon lines so highlights stay rich
+	col := acc / (1.0 + acc*0.45)
+
+	// TODO 1: Increase the loop count from `6` to `9` to reveal deeper micro-fractal detail.
+	// TODO 2: Change `d := abs(p.y) / scale` to a circle SDF `(length(p) - 0.3) / scale` for bubble fractals.
+	// TODO 3: Add a slow camera zoom before the loop: `uv *= 0.8 + 0.3*sin(Time*0.4)`.
+
+	return vec4(col, 1.0)
+}

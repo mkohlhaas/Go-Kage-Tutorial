@@ -1,0 +1,57 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+// Polynomial smooth minimum: blends two SDFs smoothly within radius k
+func smin(a, b, k float) float {
+	h := clamp(0.5+0.5*(b-a)/k, 0.0, 1.0)
+	return mix(b, a, h) - k*h*(1.0-h)
+}
+
+// 2D rotation matrix helper
+func rot2D(angle float) mat2 {
+	c, s := cos(angle), sin(angle)
+	return mat2(c, -s, s, c)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	p := (dstPos.xy*2.0 - res) / res.y
+	m := (Mouse*2.0 - res) / res.y
+
+	// Orbiting blob 1
+	pos1 := rot2D(Time*1.1) * vec2(0.45, 0.0)
+	d1 := length(p-pos1) - 0.22
+
+	// Orbiting blob 2 (counter-rotating)
+	pos2 := rot2D(-Time*0.8) * vec2(0.35, 0.15)
+	d2 := length(p-pos2) - 0.18
+
+	// Interactive blob 3 attached to the mouse
+	d3 := length(p-m) - 0.20
+
+	// Smoothly merge all three blobs together (k = 0.28 controls "stickiness")
+	d := smin(d1, d2, 0.28)
+	d = smin(d, d3, 0.28)
+
+	// Shading: glossy core + neon rim + soft outer aura
+	bg := vec3(0.04, 0.04, 0.08)
+	aura := exp(-max(d, 0.0)*6.0) * vec3(0.2, 0.4, 0.9)
+	fill := 1.0 - smoothstep(-0.008, 0.008, d)
+	rim := 1.0 - smoothstep(0.0, 0.02, abs(d+0.02))
+
+	// Inner gradient based on how deep inside the blob we are
+	innerCol := mix(vec3(0.15, 0.55, 0.95), vec3(0.95, 0.45, 0.75), clamp(-d*4.0, 0.0, 1.0))
+
+	col := bg + aura
+	col = mix(col, innerCol, fill)
+	col = mix(col, vec3(1.0, 1.0, 1.0), rim*0.7)
+
+	// TODO 1: Adjust `k` in `smin(..., 0.28)` from `0.02` (almost rigid) to `0.6` (super gooey).
+	// TODO 2: Add a 4th metaball `d4` using a `for i := 0; i < 4; i++` loop to create a lava lamp cluster.
+	// TODO 3: Add a crisp white specular highlight dot inside each blob to make them look like glossy 3D drops.
+
+	return vec4(col, 1.0)
+}

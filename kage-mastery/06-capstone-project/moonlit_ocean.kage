@@ -1,0 +1,181 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(a float) mat2 {
+	c, s := cos(a), sin(a)
+	return mat2(c, -s, s, c)
+}
+
+func hash21(p vec2) float {
+	p = fract(p * vec2(127.1, 311.7))
+	p += dot(p, p+34.23)
+	return fract(p.x * p.y)
+}
+
+// 2D Value Noise for wispy night clouds
+func noise2D(p vec2) float {
+	i := floor(p)
+	f := fract(p)
+	u := f * f * (3.0 - 2.0*f)
+	return mix(
+		mix(hash21(i), hash21(i+vec2(1.0, 0.0)), u.x),
+		mix(hash21(i+vec2(0.0, 1.0)), hash21(i+vec2(1.0, 1.0)), u.x),
+		u.y,
+	)
+}
+
+// Multi-octave directional ocean wave heightfield (sharp crests, wide troughs)
+func waveHeight(xz vec2) float {
+	p := xz * 0.42
+	h := 0.0
+	amp := 0.52
+	freq := 1.0
+	// Golden-angle-like rotation matrix keeps wave directions non-repeating
+	rot := mat2(0.80, -0.60, 0.60, 0.80)
+
+	for i := 0; i < 6; i++ {
+		// Sharp wave crest shaping: 1.0 - abs(sin(...)) creates realistic trochoidal swells
+		w1 := 1.0 - abs(sin(p.x*freq+Time*(1.1+float(i)*0.22)+cos(p.y*freq*0.7)*0.8))
+		w2 := 1.0 - abs(cos(p.y*freq*0.85-Time*(0.9+float(i)*0.18)))
+		wave := pow(w1*w2, 1.45)
+
+		h += wave * amp
+		p = rot * p * 1.65
+		amp *= 0.46
+		freq *= 1.18
+	}
+	return h
+}
+
+// Finite-difference surface normal (distance-scaled epsilon prevents horizon aliasing)
+func calcWaterNormal(p vec3, dist float) vec3 {
+	e := 0.015 * max(1.0, dist*0.08)
+	hC := waveHeight(p.xz)
+	hX := waveHeight(p.xz + vec2(e, 0.0))
+	hZ := waveHeight(p.xz + vec2(0.0, e))
+	return normalize(vec3(hC-hX, e, hC-hZ))
+}
+
+// Night sky with glowing full moon, silver halo, stars, and drifting clouds
+func getNightSky(rd vec3, moonDir vec3) vec3 {
+	y := clamp(rd.y, 0.0, 1.0)
+	// Deep midnight navy zenith -> misty slate-blue horizon
+	sky := mix(vec3(0.05, 0.09, 0.16), vec3(0.008, 0.014, 0.032), pow(y, 0.55))
+
+	// Procedural stars high in the night sky
+	if rd.y > 0.05 {
+		starGrid := floor(rd.xz / (rd.y + 0.35) * 95.0)
+		rnd := hash21(starGrid)
+		if rnd > 0.988 {
+			twinkle := 0.65 + 0.35*sin(Time*2.5+rnd*60.0)
+			sky += vec3(0.75, 0.85, 1.0) * twinkle * smoothstep(0.05, 0.35, rd.y)
+		}
+	}
+
+	// Wispy moonlit night clouds
+	if rd.y > 0.01 {
+		cloudUV := rd.xz/(rd.y+0.18)*1.8 + vec2(Time*0.03, Time*0.015)
+		c := noise2D(cloudUV)*0.6 + noise2D(cloudUV*2.3)*0.3 + noise2D(cloudUV*5.1)*0.1
+		cloudMask := smoothstep(0.52, 0.85, c) * smoothstep(0.01, 0.25, rd.y)
+		moonProximity := pow(max(dot(rd, moonDir), 0.0), 4.0)
+		cloudCol := mix(vec3(0.04, 0.07, 0.13), vec3(0.35, 0.45, 0.60), moonProximity)
+		sky = mix(sky, cloudCol, cloudMask*0.55)
+	}
+
+	// Moon atmospheric halo + crisp silver-ivory lunar disc
+	moonDot := max(dot(rd, moonDir), 0.0)
+	halo := pow(moonDot, 12.0)*vec3(0.16, 0.24, 0.38) + pow(moonDot, 90.0)*vec3(0.45, 0.55, 0.70)
+	disc := smoothstep(0.9986, 0.9993, moonDot) * vec3(2.2, 2.15, 2.0)
+
+	return sky + halo + disc
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (vec2(dstPos.x, res.y-dstPos.y)*2.0 - res) / res.y
+
+	// Mouse controls camera look angle & moon elevation
+	yaw := (Mouse.x/res.x - 0.5) * 1.8
+	pitch := clamp((Mouse.y/res.y-0.45)*0.6, -0.18, 0.35)
+
+	// Camera hovering 2.2 units above the rolling swells, gliding forward slowly
+	ro := vec3(0.0, 2.2, Time*1.4)
+	forward := normalize(vec3(sin(yaw), pitch, cos(yaw)))
+	right := normalize(cross(forward, vec3(0.0, 1.0, 0.0)))
+	up := cross(right, forward)
+	rd := normalize(uv.x*right + uv.y*up + 1.55*forward)
+
+	// Low silver moon over the horizon
+	moonDir := normalize(vec3(0.22, 0.16, 0.96))
+
+	// Raymarch the ocean heightfield
+	t := 0.0
+	hit := false
+	const maxDist = 85.0
+
+	for i := 0; i < 96; i++ {
+		p := ro + rd*t
+		h := waveHeight(p.xz)
+		d := p.y - h
+		if d < 0.004*max(1.0, t*0.15) {
+			hit = true
+			break
+		}
+		// Conservative step factor (0.55) prevents overshooting steep wave crests
+		t += d * 0.55
+		if t > maxDist {
+			break
+		}
+	}
+
+	skyHorizon := getNightSky(normalize(vec3(rd.x, max(rd.y, 0.001), rd.z)), moonDir)
+	col := getNightSky(rd, moonDir)
+
+	if hit {
+		p := ro + rd*t
+		n := calcWaterNormal(p, t)
+
+		// Schlick Fresnel: water acts like deep dark teal looking down, mirror-like near horizon
+		cosTheta := max(dot(n, -rd), 0.0)
+		fresnel := 0.02 + 0.98*pow(1.0-cosTheta, 5.0)
+
+		// Reflected night sky & moon
+		reflDir := reflect(rd, n)
+		reflDir.y = abs(reflDir.y) // Keep secondary wave troughs from reflecting downward void
+		reflectedSky := getNightSky(reflDir, moonDir)
+
+		// Deep abyssal ocean base color + subsurface turquoise glow through thin wave crests
+		crestHeight := clamp(p.y*1.2, 0.0, 1.0)
+		backLight := pow(max(dot(rd, moonDir), 0.0), 3.0)
+		deepWater := vec3(0.006, 0.025, 0.045)
+		sssGlow := vec3(0.03, 0.22, 0.28) * pow(crestHeight, 2.2) * (0.4 + 0.8*backLight)
+
+		waterBody := deepWater + sssGlow
+
+		// Combine refracted deep water body with Fresnel sky reflection
+		col = mix(waterBody, reflectedSky, fresnel)
+
+		// Sharp glittering moon specular sparkles dancing across wave ripples
+		halfVec := normalize(moonDir - rd)
+		specSharp := pow(max(dot(n, halfVec), 0.0), 420.0) * 3.8
+		specBroad := pow(max(dot(n, halfVec), 0.0), 45.0) * 0.28
+		col += vec3(0.95, 0.98, 1.0) * (specSharp + specBroad) * fresnel
+
+		// Distance horizon mist blends far waves seamlessly into the night sky
+		fog := 1.0 - exp(-0.00065*t*t)
+		col = mix(col, skyHorizon, fog)
+	}
+
+	// Soft filmic tone mapping + gamma correction
+	col = (col * (2.51*col + 0.03)) / (col*(2.43*col+0.59) + 0.14)
+	col = pow(clamp(col, vec3(0.0), vec3(1.0)), vec3(0.4545))
+
+	// TODO 1: Turn this into a golden sunset ocean by warming `moonDir` (`vec3(0.22, 0.08, 0.97)`) and shifting sky/spec colors to amber & coral!
+	// TODO 2: Increase wave choppiness for a stormy sea by changing `amp := 0.52` to `0.95` and adding white foam (`smoothstep(0.75, 0.95, p.y)`).
+	// TODO 3: Add a silhouette lighthouse or island SDF with `min(dWater, dIsland)`!
+
+	return vec4(col, 1.0)
+}

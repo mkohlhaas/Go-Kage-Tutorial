@@ -1,0 +1,180 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(a float) mat2 {
+	c, s := cos(a), sin(a)
+	return mat2(c, -s, s, c)
+}
+
+func smin(a, b, k float) float {
+	h := clamp(0.5+0.5*(b-a)/k, 0.0, 1.0)
+	return mix(b, a, h) - k*h*(1.0-h)
+}
+
+// 3D Torus SDF
+func sdTorus(p vec3, t vec2) float {
+	q := vec2(length(p.xz)-t.x, p.y)
+	return length(q) - t.y
+}
+
+// 3D Rounded Box SDF
+func sdRoundBox(p vec3, b vec3, r float) float {
+	q := abs(p) - b + vec3(r)
+	return length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r
+}
+
+// The 3D Scene: returns the shortest distance from 3D point `p` to any surface
+func map(p vec3) float {
+	// Ground plane at y = -1.2
+	dGround := p.y + 1.2
+
+	// Rotating central torus
+	tp := p - vec3(0.0, 0.1, 0.0)
+	tp.xy = rot2D(Time*0.7) * tp.xy
+	tp.yz = rot2D(Time*0.5) * tp.yz
+	dTorus := sdTorus(tp, vec2(0.85, 0.24))
+
+	// Orbiting glossy sphere that melts smoothly into the torus
+	spherePos := vec3(cos(Time*1.3)*1.1, 0.1+sin(Time*1.9)*0.35, sin(Time*1.3)*1.1)
+	dSphere := length(p-spherePos) - 0.36
+
+	// Four corner pillars using domain mirroring (`abs(p.xz)`)
+	pillarP := vec3(abs(p.x)-2.4, p.y, abs(p.z)-2.4)
+	dPillars := sdRoundBox(pillarP, vec3(0.28, 2.5, 0.28), 0.06)
+
+	// Smoothly blend the torus and orbiting sphere, then union with pillars and floor
+	dSculpture := smin(dTorus, dSphere, 0.45)
+	d := min(dSculpture, dGround)
+	d = min(d, dPillars)
+	return d
+}
+
+// Estimate 3D surface normal by sampling tiny offsets around point `p`
+func calcNormal(p vec3) vec3 {
+	e := 0.001
+	return normalize(vec3(
+		map(p+vec3(e, 0.0, 0.0))-map(p-vec3(e, 0.0, 0.0)),
+		map(p+vec3(0.0, e, 0.0))-map(p-vec3(0.0, e, 0.0)),
+		map(p+vec3(0.0, 0.0, e))-map(p-vec3(0.0, 0.0, e)),
+	))
+}
+
+// Soft shadow marcher from surface point `ro` toward light direction `rd`
+func calcSoftShadow(ro, rd vec3, mint, maxt, k float) float {
+	res := 1.0
+	t := mint
+	for i := 0; i < 48; i++ {
+		if t >= maxt {
+			break
+		}
+		h := map(ro + rd*t)
+		res = min(res, k*h/t)
+		t += clamp(h, 0.02, 0.25)
+		if res < 0.001 {
+			break
+		}
+	}
+	return clamp(res, 0.0, 1.0)
+}
+
+// Fast Ambient Occlusion (darkens tight crevices where surfaces meet)
+func calcAO(pos, nor vec3) float {
+	occ := 0.0
+	sca := 1.0
+	for i := 0; i < 5; i++ {
+		h := 0.02 + 0.12*float(i)/4.0
+		d := map(pos + h*nor)
+		occ += (h - d) * sca
+		sca *= 0.75
+	}
+	return clamp(1.0-2.5*occ, 0.0, 1.0)
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	// Flip Y so +Y points up in 3D world space
+	uv := (vec2(dstPos.x, res.y-dstPos.y)*2.0 - res) / res.y
+
+	// 1. Camera Setup: orbit around the origin using Mouse coordinates
+	yaw := (Mouse.x/res.x - 0.5) * 6.28318
+	pitch := clamp((Mouse.y/res.y)*1.2+0.15, 0.1, 1.35)
+
+	camTarget := vec3(0.0, 0.0, 0.0)
+	camDist := 3.8
+	ro := camTarget + vec3(
+		sin(yaw)*cos(pitch)*camDist,
+		sin(pitch)*camDist,
+		cos(yaw)*cos(pitch)*camDist,
+	)
+
+	// Build camera look-at orthonormal basis (forward, right, up)
+	ww := normalize(camTarget - ro)
+	uu := normalize(cross(ww, vec3(0.0, 1.0, 0.0)))
+	vv := cross(uu, ww)
+
+	// Ray direction for this pixel (1.6 = focal length / zoom)
+	rd := normalize(uv.x*uu + uv.y*vv + 1.6*ww)
+
+	// 2. Sphere-Tracing Loop (march ray up to 96 steps)
+	t := 0.0
+	hit := false
+	for i := 0; i < 96; i++ {
+		p := ro + rd*t
+		d := map(p)
+		if d < 0.001 {
+			hit = true
+			break
+		}
+		t += d
+		if t > 30.0 {
+			break
+		}
+	}
+
+	// Sky/horizon gradient background
+	skyCol := mix(vec3(0.08, 0.11, 0.18), vec3(0.02, 0.03, 0.06), clamp(uv.y*0.8+0.3, 0.0, 1.0))
+	col := skyCol
+
+	// 3. Shading & Lighting when the ray hits a surface
+	if hit {
+		p := ro + rd*t
+		n := calcNormal(p)
+
+		// Checkerboard floor vs warm coral/gold sculpture material
+		albedo := vec3(0.95, 0.45, 0.35)
+		if p.y < -1.19 {
+			checker := mod(floor(p.x*1.5)+floor(p.z*1.5), 2.0)
+			albedo = mix(vec3(0.14, 0.17, 0.24), vec3(0.26, 0.31, 0.40), checker)
+		}
+
+		lightDir := normalize(vec3(0.6, 0.85, -0.5))
+		diff := max(dot(n, lightDir), 0.0)
+		shadow := calcSoftShadow(p+n*0.005, lightDir, 0.02, 10.0, 14.0)
+		ao := calcAO(p, n)
+
+		// Specular highlight + cool sky bounce fill
+		halfVec := normalize(lightDir - rd)
+		spec := pow(max(dot(n, halfVec), 0.0), 48.0)
+		skyBounce := clamp(0.5+0.5*n.y, 0.0, 1.0)
+
+		col = albedo * (diff*shadow*vec3(1.1, 0.98, 0.85) + skyBounce*vec3(0.18, 0.26, 0.40)*ao)
+		col += vec3(1.0, 0.95, 0.90) * spec * shadow * 0.55
+
+		// Exponential distance fog blends distant floor seamlessly into the horizon
+		fog := 1.0 - exp(-0.004*t*t)
+		col = mix(col, skyCol, fog)
+	}
+
+	// Gamma correction (linear light -> sRGB monitor curve)
+	col = pow(clamp(col, vec3(0.0), vec3(1.0)), vec3(0.4545))
+
+	// TODO 1: Create an infinite 3D lattice of sculptures by repeating `p.xz` inside `map()`:
+	//         `q := p; q.xz = mod(p.xz + 3.0, 6.0) - 3.0` (remember to keep `dGround := p.y + 1.2` unrepeated!).
+	// TODO 2: Add glass/mirror reflections by marching a second bounce ray `rd = reflect(rd, n)` after the first hit.
+	// TODO 3: Compile this project to WebAssembly (`GOOS=js GOARCH=wasm go build -o app.wasm ./cmd/runner`) to run it in a browser!
+
+	return vec4(col, 1.0)
+}

@@ -1,0 +1,173 @@
+//kage:unit pixels
+package main
+
+var Time float
+var Mouse vec2
+
+func rot2D(a float) mat2 {
+	c, s := cos(a), sin(a)
+	return mat2(c, -s, s, c)
+}
+
+// Fast 3D -> 1D hash for 3D Value Noise
+func hash31(p vec3) float {
+	p = fract(p * vec3(443.897, 441.423, 437.195))
+	p += dot(p, p.yzx+19.19)
+	return fract((p.x + p.y) * p.z)
+}
+
+// Smooth 3D Value Noise (trilinear interpolation across 8 cube corners)
+func noise3D(p vec3) float {
+	i := floor(p)
+	f := fract(p)
+	u := f * f * (3.0 - 2.0*f)
+
+	n000 := hash31(i + vec3(0.0, 0.0, 0.0))
+	n100 := hash31(i + vec3(1.0, 0.0, 0.0))
+	n010 := hash31(i + vec3(0.0, 1.0, 0.0))
+	n110 := hash31(i + vec3(1.0, 1.0, 0.0))
+	n001 := hash31(i + vec3(0.0, 0.0, 1.0))
+	n101 := hash31(i + vec3(1.0, 0.0, 1.0))
+	n011 := hash31(i + vec3(0.0, 1.0, 1.0))
+	n111 := hash31(i + vec3(1.0, 1.0, 1.0))
+
+	nx00 := mix(n000, n100, u.x)
+	nx10 := mix(n010, n110, u.x)
+	nx01 := mix(n001, n101, u.x)
+	nx11 := mix(n011, n111, u.x)
+
+	nxy0 := mix(nx00, nx10, u.y)
+	nxy1 := mix(nx01, nx11, u.y)
+
+	return mix(nxy0, nxy1, u.z)
+}
+
+// 4-octave 3D Fractional Brownian Motion for billowing gas clouds
+func fbm3D(p vec3) float {
+	val := 0.0
+	amp := 0.5
+	for i := 0; i < 4; i++ {
+		val += amp * noise3D(p)
+		p = p*2.04 + vec3(1.7, -2.3, 3.1)
+		amp *= 0.5
+	}
+	return val
+}
+
+// Evaluates gas density at any 3D point `p` inside the nebula
+func mapDensity(p vec3) float {
+	// Gently twist the nebula cloud over time
+	q := p
+	q.xz = rot2D(Time*0.12 + length(p)*0.35) * q.xz
+
+	// Spherical falloff envelope (radius ~2.2) so clouds fade cleanly into deep space
+	dist := length(p)
+	envelope := smoothstep(2.3, 0.4, dist)
+	if envelope <= 0.001 {
+		return 0.0
+	}
+
+	// Domain-warped 3D fBm creates wispy tendrils and dense dust lanes
+	warp := vec3(
+		fbm3D(q*1.1+vec3(0.0, Time*0.08, 0.0)),
+		fbm3D(q*1.1+vec3(4.2, -Time*0.06, 1.5)),
+		fbm3D(q*1.1+vec3(-2.1, 3.4, Time*0.07)),
+	)
+	n := fbm3D(q*1.6 + warp*1.35)
+
+	// Carve out empty voids below threshold 0.44 so clouds look sculpted
+	density := max(0.0, n-0.44) * 3.2 * envelope
+	return density
+}
+
+// Interleaved Gradient Noise to dither ray start positions and prevent banding
+func ignDither(pixel vec2) float {
+	return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))))
+}
+
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	res := imageDstSize()
+	uv := (vec2(dstPos.x, res.y-dstPos.y)*2.0 - res) / res.y
+
+	// Orbit camera with Mouse + gentle automatic drift
+	yaw := (Mouse.x/res.x-0.5)*6.28318 + Time*0.15
+	pitch := clamp((Mouse.y/res.y-0.5)*2.2, -1.2, 1.2)
+
+	camDist := 3.6
+	ro := vec3(
+		sin(yaw)*cos(pitch)*camDist,
+		sin(pitch)*camDist,
+		cos(yaw)*cos(pitch)*camDist,
+	)
+
+	ww := normalize(-ro)
+	uu := normalize(cross(ww, vec3(0.0, 1.0, 0.0)))
+	vv := cross(uu, ww)
+	rd := normalize(uv.x*uu + uv.y*vv + 1.5*ww)
+
+	// Deep space background with sharp twinkling procedural stars
+	bg := vec3(0.01, 0.012, 0.025)
+	starCell := floor(rd * 180.0)
+	starRnd := hash31(starCell)
+	if starRnd > 0.992 {
+		starCenter := (starCell + 0.5) / 180.0
+		starDist := length(rd - normalize(starCenter)) * 180.0
+		twinkle := 0.6 + 0.4*sin(Time*3.0+starRnd*50.0)
+		bg += vec3(0.85, 0.92, 1.0) * smoothstep(0.45, 0.0, starDist) * twinkle
+	}
+
+	// Volumetric Raymarching Setup
+	const steps = 48
+	stepSize := 0.095
+	// Start marching near the bounding sphere (camDist - 2.3) + per-pixel dither
+	t := max(0.2, camDist-2.3) + ignDither(dstPos.xy)*stepSize
+
+	accumulatedLight := vec3(0.0)
+	transmittance := 1.0 // 1.0 = completely clear, 0.0 = fully opaque gas
+
+	for i := 0; i < steps; i++ {
+		if transmittance < 0.015 {
+			break
+		}
+
+		pos := ro + rd*t
+		density := mapDensity(pos)
+
+		if density > 0.001 {
+			distToCore := length(pos)
+
+			// Color gradient: hot golden-peach core -> magenta mid-clouds -> electric cyan outer wisps
+			coreCol := vec3(1.0, 0.72, 0.35)
+			midCol := vec3(0.85, 0.25, 0.55)
+			outerCol := vec3(0.12, 0.65, 0.95)
+
+			gasColor := mix(coreCol, midCol, smoothstep(0.2, 1.1, distToCore))
+			gasColor = mix(gasColor, outerCol, smoothstep(0.9, 2.0, distToCore))
+
+			// Internal starlight scattering: brighter near the glowing center
+			coreLight := 1.8 / (0.35 + distToCore*distToCore)
+
+			// Beer-Lambert law: compute how much light this slice absorbs vs transmits
+			stepAtten := exp(-density * stepSize * 2.6)
+			absorbed := transmittance * (1.0 - stepAtten)
+
+			accumulatedLight += absorbed * gasColor * coreLight
+			transmittance *= stepAtten
+		}
+
+		// Add subtle central protostar glow along the ray
+		coreGlow := 0.006 / (0.04 + dot(pos, pos))
+		accumulatedLight += transmittance * vec3(1.0, 0.85, 0.65) * coreGlow * stepSize
+
+		t += stepSize
+	}
+
+	// Composite glowing nebula over the distant background starfield
+	finalCol := bg*transmittance + accumulatedLight
+
+	// ACES-inspired soft filmic tone mapping so bright core highlights never clip harshly
+	finalCol = (finalCol * (2.51*finalCol + 0.03)) / (finalCol*(2.43*finalCol+0.59) + 0.14)
+	finalCol = pow(clamp(finalCol, vec3(0.0), vec3(1.0)), vec3(0.4545))
+
+	return vec4(finalCol, 1.0)
+}
