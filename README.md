@@ -16,12 +16,16 @@ Most generative art tutorials target Shadertoy (GLSL), Processing (Java), or Tou
 
 ```bash
 # Clone & enter
-git clone https://github.com/yourname/kage-mastery
-cd kage-mastery
+git clone https://github.com/mkohlhaas/Go-Kage-Tutorial
+cd Go-Kage-Tutorial
 
 # Install deps
 go mod tidy
+```
 
+> **Note**: If you cloned into a different folder name, `cd` into that folder instead.
+
+```bash
 # Week 1: UV coordinates & color
 go run ./cmd/runner 01-shaping-and-color/01_uv_gradient.kage
 
@@ -49,7 +53,7 @@ go run ./cmd/runner 03-noise-and-fractals/03_fractal_tunnel.kage 04-images-and-a
 ## Repository Structure
 
 ```
-kage-mastery/
+.
 ├── cmd/runner/main.go          # Multi-pass hot-reload runner with sliders
 ├── 01-shaping-and-color/       # Week 1: UV, shaping, palettes (3 shaders)
 ├── 02-sdfs-and-symmetry/       # Week 2: SDFs, metaballs, kaleidoscopes (3)
@@ -58,7 +62,7 @@ kage-mastery/
 ├── 05-multipass-pingpong/      # Week 5: Reaction-diffusion (1 host + 2 shaders)
 ├── 06-capstone-project/        # Week 6: 3D raymarching (10 shaders)
 ├── docs/                       # Per-week guides + reference
-└── screenshots/                # Gallery images
+└── screenshots/                # Gallery images (create this folder for exports)
 ```
 
 ## Controls
